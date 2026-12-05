@@ -2,6 +2,20 @@
 
 이 문서는 새 세션에서 바로 이어서 일할 수 있도록 지금 상태를 정리한 것이다. 경과와 측정 결과는 [E85096-LINUX510-BOOT.md](E85096-LINUX510-BOOT.md) 11장에, 대화 요약은 [SESSION-LOG-20261101-02.md](SESSION-LOG-20261101-02.md)에 있다.
 
+## 0. 두 번째 보드: Windows + WSL2 빌드, OV5647 (2026-12-05, 11.50)
+
+1장 이하는 Philip의 보드(DVS 연결, Mac 빌드) 상태다. 이 절은 fork 사용자(sangminjjo)의 보드다.
+
+| 항목 | 상태 |
+|---|---|
+| 보드 | E850-96, 시리얼 `0000090cec9c23e0`, CN4에 OV5647. 원래는 출고 Android 10이었다 |
+| 작업 PC | Windows 11 + WSL2 Ubuntu 26.04. Mac과 Docker 없음. 빌드 디렉터리 `~/e850-build`. 도구는 [`tools/wsl/`](../tools/wsl/README.md) |
+| 구운 것 | `boot`: WSL 빌드 boot.img(5.10.157-g3b6b9ca51034-dirty, OV5647 + HDMI DT). `userdata`: Debian 12 rootfs. 굽기는 Windows의 `fbmini.py`로 했다(Zadig WinUSB) |
+| 확인됨 | Debian 부팅, 8코어, USB ACM(Windows COM5), HDMI 패널 인식, `cis_ov5647_probe ... addr 0x36`, RAW 캡처 3장, **HDMI 실시간 영상 51.6~56.2 fps** |
+| 확인 안 함 | Wi-Fi, USB NCM(Windows 드라이버 없음), 스트림 여러 번 열고 닫기, 장시간 안정성 |
+| 남은 일 | 렌즈 초점 맞추기. 16×32 글꼴(`CONFIG_FONT_TER16x32`)은 설정에 없어 무시된다 |
+| 되돌리기 | PC `~/e850-build/android10-backup/boot.img`를 fbmini로 boot에 굽는다(userdata는 지워짐) |
+
 ## 1. 전체 상태
 
 | 항목 | 상태 | 문서 |

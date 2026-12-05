@@ -64,6 +64,12 @@ KC=$K/drivers/video/fbdev/exynos/dpu30/Kconfig
 grep -q 'select FB_CFB_IMAGEBLIT' $KC ||
     sed -i '/^config EXYNOS_DPU30$/,/^config / s|^\tdepends on \(.*\)$|\tdepends on \1\n\tselect FB_CFB_FILLRECT\n\tselect FB_CFB_COPYAREA\n\tselect FB_CFB_IMAGEBLIT|' $KC
 grep -n -A6 '^config EXYNOS_DPU30$' $KC
+# The SoC dts ships with the whole display block commented out (//#include "s5e3830-dpu.dtsi"), so the
+# board overlay below cannot resolve decon_f / dsim_0 / panel_0 and fdtoverlay fails with FDT_ERR_NOTFOUND
+# (docs 8.2 table; this step was done by hand before and was missing here, 11.50)
+S=$K/arch/arm64/boot/dts/exynos/s5e3830.dts
+sed -i 's|^//#include "s5e3830-dpu.dtsi"|#include "s5e3830-dpu.dtsi"|' $S
+grep -n '^#include "s5e3830-dpu.dtsi"' $S
 # include the DT
 D=$K/arch/arm64/boot/dts/exynos/board/erd/s5e3830-erd3830.dts
 grep -q s5e3830-e850-hdmi.dtsi $D ||

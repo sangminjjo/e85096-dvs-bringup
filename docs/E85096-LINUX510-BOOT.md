@@ -3225,3 +3225,98 @@ Mac에서만 했다. 보드에 바꾼 것은 없다.
 **보드에 바꾼 것.**
 - `/lib/modules/.../is-cis-s5krc1s.ko`: 11.49판(md5 f96703b7, setfile 00/8B/B0). 이전 판은 `/root/is-cis-s5krc1s.ko.prev-11.49`다.
 - `/var/tmp/plltest.py`: 6787f7a4. 이전 판은 `.prev-11.49`다. 결과 디렉터리 `/var/tmp/plltest/12-setfile-8bb0-default`가 늘었다.
+
+### 11.50 Windows 11 + WSL2에서 처음부터 빌드하고 굽기: 두 번째 보드, OV5647 실시간 영상 (2026-12-05)
+
+이 절은 **다른 보드**(sangminjjo fork 사용자의 E850-96, 시리얼 `0000090cec9c23e0`)의 기록이다. 1~11.49절의 보드(Philip, DVS 연결)와 별개다. 작업 PC는 Windows 11 + WSL2 Ubuntu 26.04이고, Mac과 Docker, `e850-out` 볼륨이 없다. 그래서 커널부터 rootfs까지 WSL 안에서 직접 만들었다. 재현 도구는 `tools/wsl/`에 있다.
+
+**시작 상태(관찰).**
+- 보드는 출고 상태의 Android 10(커널 `4.14.113-07642-gb9bd6460f267`, `Full Android on ERD850`, eng 빌드, adb root)이었다. CN4에는 OV5647이 연결되어 있었다.
+- Android 카메라 서비스에는 카메라가 1개 있었다. 그런데 그 드라이버는 ERD 보드 센서 **S5K4EC**였다(`cis_4ec_probe`). 기본 Camera2 앱을 열면 회색 화면이 나왔다. 커널 로그에는 `HSI2C NO ACK`와 `sensor_4ec_set_registers fail`(-6)이 남았다. OV5647에 S5K4EC 설정을 보낸 것이다. 그래서 Android 10에서는 영상을 볼 수 없다고 판단했다.
+- Windows에서 adb는 scrcpy(winget)에 들어 있던 `adb.exe`를 WSL에서 그대로 실행해 썼다(WSL interop). WSL에 adb를 설치하지 않았다.
+
+**커널 소스와 컴파일러(확인).**
+- Linaro GitLab `96boards/e850-96/kernel`의 `android-exynos-5.10-linaro` 브랜치 끝이 **`3b6b9ca5`**이다. 문서의 커널 릴리스 `5.10.157-00010-g3b6b9ca51034`와 같은 커밋이다. `--depth 1`로 받았기 때문에 릴리스 문자열은 `5.10.157-g3b6b9ca51034-dirty`(`-00010` 없음)이다.
+- clang은 `android.googlesource.com/platform/prebuilts/clang/host/linux-x86` 브랜치 `master-kernel-build-2022`의 `clang-r450784e`이다(`clang version 14.0.7`, 문서 7.5절의 부팅 로그와 같다).
+
+**설정 합치기 — 문서에 없던 것.**
+- `build.config.erd3830_t`는 `DEFCONFIG=erd3830_gki_defconfig`, `FRAGMENT_CONFIG=erd3830_t_defconfig`, `MALI_CONFIG=erd3830_t_mali.cfg`만 적는다. 이것들을 합치는 스크립트(Samsung 빌드 트리)는 공개 소스에 없다.
+- [실패] `gki_defconfig + erd3830_t_defconfig + mali`만 합치면 `EXYNOS_DPU30`, `MMC_DW_EXYNOS`, `USE_SENSOR_GROUP`, `CAMERA_CIS_OV5647_OBJ`가 모두 빠졌다. Exynos SoC 설정이 없어서 의존성이 꺼진 것이다.
+- [해결] SoC 공통 설정 **`s5e3830-base_defconfig`**(`ARCH_EXYNOS`, `SOC_S5E3830`, DPU, MMC, 카메라)를 두 번째로 넣는다.
+  - 순서: `gki_defconfig` → `s5e3830-base_defconfig` → `erd3830_t_defconfig` → `erd3830_t_mali.cfg` → `tools/wsl/e850-linux.fragment`
+  - 마지막 조각에는 DEVTMPFS(7.9), VT/fbcon(9.1), BTF 끄기가 들어 있다.
+  - 이렇게 합치자 1장의 핵심 값이 모두 문서와 같아졌다: `MMC_DW_EXYNOS=m`, `PINCTRL_SAMSUNG=m`, `EXYNOS_PMU=m`, `REGULATOR_S2MPU12=m`, `SERIAL_SAMSUNG=y`, `USB_CONFIGFS_ACM/NCM=y`.
+- 원래 빌드의 `.config`와 직접 비교하지는 못했다(볼륨이 없다). 위 값과 모듈 수(142개 = 문서 140개 + DT/패치 차이로 추정)로만 맞는지 판단했다.
+
+**패치.** `ov5647-pablo/apply.sh`, `ov5647-pablo/bypass.sh`, `e850-hdmi/apply.sh`, `s3c2410-wdt/apply.sh`, `scsc-wifi/apply.sh`를 적용했다. 모두 에러 없이 들어갔다. DVS용 `s5krc1s-pablo/apply.sh`(CSIS 패치 포함)는 넣지 않았다. 그래서 fimc-is는 OV5647 실시간 영상이 처음 나왔던 9.8~9.9절 상태에 가깝다.
+
+**빌드에서 만난 문제(WSL, x86-64).**
+
+| 증상 | 원인 | 해결 |
+|---|---|---|
+| `link-vmlinux.sh: python: not found` | Ubuntu 26.04에는 `python3`만 있다 | 작업 디렉터리 `bin/python` → `python3` 링크를 PATH 앞에 둔다 |
+| `BTF: pahole is not available` → `Failed to generate BTF` | 호스트에 pahole이 없다. 배포판 판(1.31)은 2022년 커널과 맞는지 확인하지 못했다 | `# CONFIG_DEBUG_INFO_BTF is not set`(BPF 디버깅용, 카메라·부팅과 무관) |
+| `fdtoverlay ... FDT_ERR_NOTFOUND` | `s5e3830.dts`의 `//#include "s5e3830-dpu.dtsi"`. 8.2절 표에 해결이 있었지만 `e850-hdmi/apply.sh`에는 없었다 | **`e850-hdmi/apply.sh`에 주석 해제 단계를 넣었다**(이번 커밋) |
+| 컨테이너용 `build-bootimg.sh`, `build-rootfs.sh` | arm64 Ubuntu 컨테이너 안(`/o /t /out /b`, apt-get, 호스트 `strip`, `/bin/busybox`)을 전제한다 | `tools/wsl/wslify.sh`가 경로를 바꾼 사본을 만든다. 모듈은 `llvm-strip`으로 줄이고, busybox는 Debian bookworm `busybox-static` arm64를 넣는다. bootimg는 `fakeroot`(`mknod`), rootfs는 `sudo`(debootstrap + qemu-user-binfmt) |
+| `apt install qemu-user-static` 실패 | Ubuntu 26.04에서 이 패키지가 없어졌다(`qemu-user`로 통합) | `qemu-user qemu-user-binfmt` |
+| WSL `!` 명령에서 sudo 실패 | 비밀번호를 받을 터미널이 없다 | sudo 명령은 사용자가 별도 Ubuntu 창에서 실행했다 |
+
+- 빌드 시간: 컴파일 8분 31초(`-j10`, 16스레드 노트북, RAM 7.6 GB에서 OOM 없음), BTF를 끈 뒤 다시 링크까지 2분 44초.
+- 결과: `Image` 41,027,908 B, `modules.order` 142개 + 트리 밖 `e850-vbus.ko`, `e850-cpuhp.ko`.
+
+**부트 이미지와 rootfs(확인).**
+- `boot.img` 58,476,544 B(kernel 41,027,908 + ramdisk 17,281,750 + dtb 161,596). initramfs에는 모듈 144개, 자동 적재 91개, Android 10 boot 백업(`restore/boot-android10.img.gz`)이 들어 있다.
+- merged.dtb 확인(4.3절 방법): `is_sensor_ov5647@36`, `ov5647@36`(`samsung,exynos-is-cis-ov5647`), `lt8912b_1080p60`이 있다. s5krc1s 노드는 없다. CPU reg는 cpu4 `0x100`, cpu7 `0x103`이다.
+- 명령줄의 `fbcon=font:TER16x32`는 이 설정에 `CONFIG_FONT_TER16x32`가 없어서 무시된다. HDMI 글자가 작을 뿐이다. 원래 빌드가 이 글꼴을 어떻게 켰는지는 문서에 없다.
+- `rootfs.simg` 432,198,860 B(ext4 3 GB, 사용 415 MB). Wi-Fi 펌웨어는 `S612_E3830_R4-1_Y23W13A`이고, 51개 모듈을 blacklist했다. `resparse.py`로 81청크 → 122청크로 바꿨다. 두 이미지를 풀어 보니 sha256이 같았다(`4b412ec1…`). `e2fsck -fn` 결과 오류가 없었다.
+
+**백업(쓰기 전, 읽기만).** Android 10에서 root adb로 boot(p15), dtbo(p5), vbmeta(p21), misc(p18), GPT 앞 34섹터를 `dd`해 PC에 받았다. 보드와 PC의 sha256이 일치했다(boot `d0fc5688…`). 파티션 배치는 1장과 같았다(boot = mmcblk0p15, userdata = mmcblk0p24). userdata(약 27 GB)는 백업하지 않았다. 사용자가 지워도 된다고 확인했다.
+
+**굽기 — Windows에서 fbmini(`tools/wsl/fbmini.py`).**
+- 7.2절대로 이 LK는 모르는 `getvar`에 멈춘다. 그래서 `fastboot.exe`를 쓰지 않고, `fbmini.c`를 pyusb로 옮긴 `fbmini.py`를 Windows Python 3.14에서 실행했다. libusb는 scrcpy의 `libusb-1.0.dll`을 썼다.
+- [실패] 처음 `adb reboot bootloader`를 보냈을 때 `no devices`가 나왔다. 그 직전에 보드가 USB에서 사라졌었다. 원인은 모른다. 케이블을 다시 꽂자 Android로 다시 보였다.
+- [실패] fastboot 모드의 LK는 Windows에 `Exynos3830 LK Bootloader`(`USB\VID_18D1&PID_0002`)로 보였지만 드라이버가 없어 Error 상태였다. libusb가 열지 못했다.
+  - **Zadig으로 WinUSB를 설치**하자 동작했다. 관리자 권한이 필요해서 사용자가 직접 했다.
+- [실패] `fbmini.py` 첫 판은 모든 USB 장치에 `get_active_configuration()`을 불렀다. WinUSB가 없는 다른 장치에서 `NotImplementedError`가 났다. 장치를 열지 않고 descriptor(`dev[0]`)만 보도록 고쳤다.
+- 결과:
+  ```text
+  > getvar:max-download-size   < OKAY805306368        (7.2절과 같은 768 MB)
+  > download:037c4800  < DATA037c4800  < OKAY  > flash:boot      < OKAY
+  > download:19c2d75c  < DATA19c2d75c  < OKAY  > flash:userdata  < OKAY   (17:26:13 → 17:27:16, 약 63초)
+  > reboot             < OKAY
+  ```
+
+**첫 부팅(확인).**
+- Windows에 gadget `USB\VID_1D6B&PID_0104\E850-96`가 잡혔다. ACM은 **COM5**로 잡혔다. NCM(Windows는 `CDC ECM`으로 표시)은 드라이버가 없어 Error 상태로 두었다.
+- 셸은 `tools/wsl/acmw.py COM5 "<cmd>"`(pyserial판 `acm.py`)로 다뤘다.
+- `uname -r` `5.10.157-g3b6b9ca51034-dirty`, Debian `12.15`, `nproc` 8, 루트 `/dev/mmcblk0p24` 2.9 G 중 415 M 사용.
+- `e850-vbus: VBUS on for 13600000.usb after 0 ms`, `[PANEL] LCD(lt8912b_1080p60) resolution: 1920x1080@60`가 찍혔다.
+
+**OV5647(확인).**
+- `modprobe fimc-is && modprobe is-cis-ov5647` → `cis_ov5647_probe: OV5647 bound to sensor instance 1, addr 0x36`, `/dev/video102`, `/dev/video214`가 생겼다.
+  - `is_ischain_*_open fail(-1)` 줄이 수십 개 나온다. udev가 ISP 노드를 열어 본 흔적이고, bypass 경로와는 상관없다(11.34의 querycap 패치는 넣지 않았다).
+- `ov5647-cap.py -n 3`: 640×480 VC0 3장(각 768,000 B). 3번째 장의 값은 min 0, max 49, 평균 8.5/1023이었다. 9.7절의 첫 실제 프레임(0~93)처럼 어두운 장면이다. `raw10-view.py`로 HDMI에 띄웠다.
+- `systemd-run --unit=ovlive ov5647-cap.py --live -n 0 -b 8` → `live: 600 frames, 51.6~56.2 fps`(8코어, 9.8절의 1코어 15~17 fps보다 빠름).
+- HDMI 화면은 `tools/wsl/fbgrab.py`로 떠서(`/dev/fb0` mmap. DECON fb는 `read()`가 0바이트라 `mmap`만 된다) gzip+base64로 ACM을 거쳐 가져왔다. 광원과 벽이 보이지만 **초점이 크게 맞지 않는다**(렌즈 미조정).
+
+![OV5647 live on HDMI, WSL-built 5.10 + Debian 12](img/ov5647-wsl-live-20261205.png)
+
+**확인하지 못한 것.**
+- Wi-Fi(`e850-wifi.sh SSID PASSWORD`를 실행하지 않음), USB NCM(Windows 드라이버), HDMI 텍스트 콘솔 색(사용자가 눈으로 보지 않음)은 확인하지 않았다.
+- 같은 부팅에서 스트림을 여러 번 열고 닫을 때의 안정성(9.8 남은 문제 2)도 확인하지 않았다. 이번 부팅에서는 파일 캡처 1번 뒤 live 1번이 잘 돌았다.
+- 장시간 안정성과 온도도 재지 않았다.
+
+**보드에 바꾼 것(이 보드).**
+- `boot`(p15): `tools/wsl` 빌드의 boot.img(위). 되돌리기는 PC의 `android10-backup/boot.img`를 fbmini로 굽는 것이다. userdata가 Debian이라 Android는 초기화 상태로 부팅할 것으로 보지만 시험하지 않았다.
+- `userdata`(p24): Debian 12 rootfs(Android 데이터 지워짐). `/var/tmp/fbgrab.py`를 추가했다.
+- Windows: Zadig WinUSB(18D1:0002), 사용자 Python에 pyusb, pyserial을 설치했다.
+
+**재현(요약, 자세한 것은 `tools/wsl/README.md`).**
+```sh
+sh tools/wsl/kernel-build.sh                       # 소스·clang 받기, 패치, 설정, Image/modules/dtbs, e850-vbus/cpuhp
+sh tools/wsl/wslify.sh                             # WSL용 bootimg/rootfs 스크립트 생성
+fakeroot sh ~/e850-build/build-bootimg-wsl.sh root=PARTLABEL=userdata
+sudo sh ~/e850-build/build-rootfs-wsl.sh           # 별도 터미널
+python3 tools/linux510/resparse.py ~/e850-build/rootfs-out/rootfs.simg ~/e850-build/rootfs-out/rootfs-split.simg
+# Windows Python: fbmini.py getvar max-download-size → flash boot → flash userdata → reboot
+```
