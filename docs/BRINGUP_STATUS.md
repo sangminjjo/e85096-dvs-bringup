@@ -12,7 +12,9 @@
 | 작업 PC | Windows 11 + WSL2 Ubuntu 26.04. Mac과 Docker 없음. 빌드 디렉터리 `~/e850-build`. 도구는 [`tools/wsl/`](../tools/wsl/README.md) |
 | 구운 것 | `boot`: WSL 빌드 boot.img(5.10.157-g3b6b9ca51034-dirty, OV5647 + HDMI DT). `userdata`: Debian 12 rootfs. 굽기는 Windows의 `fbmini.py`로 했다(Zadig WinUSB) |
 | 확인됨 | Debian 부팅, 8코어, USB ACM(Windows COM5), HDMI 패널 인식, `cis_ov5647_probe ... addr 0x36`, RAW 캡처 3장, **HDMI 실시간 영상 51.6~56.2 fps** |
-| 확인 안 함 | Wi-Fi, USB NCM(Windows 드라이버 없음), 스트림 여러 번 열고 닫기, 장시간 안정성 |
+| 확인 안 함 | USB NCM(Windows 드라이버 없음), 스트림 여러 번 열고 닫기, 장시간 안정성 |
+| Wi-Fi·웹 | Wi-Fi 동작(`e850-wifi.sh SSID PW`, 자동 재접속). 브라우저 실시간 영상 `ovweb.py`(`--allow`로 PC만), CPU 패널 `/cpu` |
+| AI 검출 (11.51) | YOLO11n 320, **ncnn FP16 4스레드 52~56 ms, 실시간 16 fps**(onnxruntime FP32 141 ms, 7 fps). 박스는 HDMI·웹에 그린다. roofline 분석: 계산량 1%인 연산이 시간의 25%, DFL Softmax 축 변경으로 9.5 → 0.45 ms. 도구 [`tools/ai/`](../tools/ai/README.md) |
 | 남은 일 | 렌즈 초점 맞추기. 16×32 글꼴(`CONFIG_FONT_TER16x32`)은 설정에 없어 무시된다 |
 | 되돌리기 | PC `~/e850-build/android10-backup/boot.img`를 fbmini로 boot에 굽는다(userdata는 지워짐) |
 

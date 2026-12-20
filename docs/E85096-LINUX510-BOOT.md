@@ -3320,3 +3320,48 @@ sudo sh ~/e850-build/build-rootfs-wsl.sh           # 별도 터미널
 python3 tools/linux510/resparse.py ~/e850-build/rootfs-out/rootfs.simg ~/e850-build/rootfs-out/rootfs-split.simg
 # Windows Python: fbmini.py getvar max-download-size → flash boot → flash userdata → reboot
 ```
+
+### 11.51 YOLO11n 실시간 물체 검출과 roofline 분석: 두 번째 보드 (2026-12-20)
+
+11.50절 보드(시리얼 `0000090cec9c23e0`, OV5647)의 기록이다. 도구는 [`tools/ai/`](../tools/ai/README.md)에 있다. 이 칩에는 NPU가 없다. Mali-G52는 `mali_kbase`가 올라가고 `/dev/mali0`도 있지만, Debian에서 쓸 사용자 공간 라이브러리(libmali)가 없다. `CONFIG_DRM_PANFROST`도 꺼져 있다. 그래서 모두 CPU로 돌렸다.
+
+**구성(보드에 실제로 바꾼 것).**
+- `apt`(시계를 PC 시각으로 맞춘 뒤): `python3-pip python3-venv python3-pil fonts-dejavu-core memtester htop`(htop은 이미 있었다).
+- `/opt/ai`: venv(`--system-site-packages`)에 onnxruntime 1.32.0과 ncnn 1.0.20261020을 설치했다. 모델은 `/opt/ai/models`에 있다.
+- `ov5647-cap.py`에 옵션을 추가했다(원본 `/var/tmp/ov5647-cap.py.orig`). 옵션이 없으면 예전과 같다.
+  - `--share FILE`: 프레임마다 320×240 XRGB를 공유한다.
+  - `--overlay FILE`: 검출 JSON의 박스와 이름을 그린다.
+  - `--flip`: 180° 회전. 이 보드는 센서가 거꾸로 달려 있다.
+- `ovdetect.py`가 공유 프레임으로 검출하고 `/dev/shm/ovdet.json`을 쓴다. 웹(`ovweb.py`)은 HDMI 화면을 그대로 보여 주므로 박스도 보인다. 웹에는 `/cpu`(코어별 사용률, 클럭, 바쁜 스레드와 마지막 코어)를 추가했고, 화면 폭은 최대 640으로 줄였다.
+- 지금 실행 중인 명령: `ovdetect.py --model /opt/ai/models/yolo11n-320.ncnn.param --threads 4`. 세 서비스(`ovlive`, `ovdetect`, `ovweb`)는 `systemd-run`으로 띄웠다. 재부팅하면 켜지지 않는다.
+- 네트워크: 11.50절 때 공유기가 보드에 **공인 IP**를 주었다. 그 부팅의 ssh 로그에 외부 한 주소에서 자동 로그인 시도 314줄(`root`, `oracle`, `test1` 등)이 남았다. 모두 `AllowUsers`(`/etc/ssh/sshd_config.d/10-e850-allow.conf`, 허용 주소만)에서 거절됐다. 지금은 다른 공유기(사설 주소)에 있다. 웹 서버는 `--allow`로 PC 주소만 받는다.
+
+**측정(보드, 320×320, 별도 표기가 없으면 카메라 동작 중).**
+
+| 단계 | 한 장 추론 | 비고 |
+|---|---|---|
+| onnxruntime FP32, 6스레드 | 141~142 ms | 카메라 없이 `bench.py`로 재면 91~127 ms(4~8스레드), 처음 측정 때 약 100 ms |
+| + DFL Softmax 축 변경(`dfl_rewrite.py`) | 128~131 ms | 출력 차이 0. Softmax 노드 9.46 → 0.45 ms |
+| + DFL을 모델 밖으로(`dfl_cut.py`) | 129 ms | 위와 차이 없음. 박스 차이 1.2e-4 px |
+| ncnn FP32, 6스레드 | 103~111 ms | 버스 사진 검출 결과가 onnxruntime과 같다 |
+| **ncnn FP16, 4스레드** | **52~56 ms** | 버스 사진: 같은 5개, 점수 차 ≤ 0.01, 박스 차 ≤ 1.3 px. 실시간 검출 7 → **16 fps** |
+
+- ncnn FP16 스레드별 시간(카메라 동작 중): 2개 77 ms, 4개 52.5 ms, 6개 52.9 ms, 7개 381 ms, 8개 629 ms. 7~8개에서 크게 느려지는 원인은 확인하지 않았다(스핀 대기와 코어 경쟁으로 추정).
+- PC(i5-1340P, WSL2, onnxruntime 6스레드)는 9.6 ms였다. 같은 PC에서 ncnn은 11.5 ms로 더 느렸다.
+
+**roofline(`profile.py`, `ncnn_profile.py`, `roofline.py`).**
+- 천장은 같은 엔진으로 실측했다(`roofmodels.py`, 최고 기록). 보드 onnxruntime 6스레드는 MatMul 30.5 GFLOP/s, 메모리(64 MiB Add) 8.55 GB/s다. PC는 405 GFLOP/s, 51.6 GB/s다. 이 값은 하드웨어 이론값이 아니다.
+- **onnxruntime(보드):** 모델 평균 11.7 GFLOP/s(천장의 38%)다.
+  - Conv 3×3은 42% 시간에 17.5 GFLOP/s, Conv 1×1은 25% 시간에 16.3 GFLOP/s다. 큰 Conv는 천장의 70~80%이고, 채널이 적은 Conv(3→16, 16→8, 32→32)는 30%대다.
+  - SiLU(77개)는 15% 시간이다. 계산량 1%인 연산들(SiLU, Concat 등)이 시간의 약 25%를 쓴다. 이들은 메모리 천장의 약 20% 수준이다(고정 비용으로 추정).
+  - DFL Softmax 한 노드가 9.1 ms(천장의 1%)였다.
+- **ncnn FP16(보드, 4스레드):** 층별 시간 합은 49.9 ms(통째 추론 47.0 ms)다. Conv는 34 ms(onnxruntime 94 ms), SiLU 8 ms(21), Softmax 0.8 ms(9.3), 기타 7 ms(15)다.
+  - 3×3 stride-1 Conv 일부는 ncnn FP32 Gemm 천장(27.6 GFLOP/s)의 3~4배로 찍힌다. Winograd로 곱셈 수가 줄어서다(세는 FLOPs는 직접 방식 기준).
+  - SiLU는 ncnn에서도 Conv에 합쳐지지 않는다(77개 그대로, 16%).
+  - [미해결] ncnn의 Gemm과 1×1 Conv 천장 모델은 FP16이 FP32보다 빠르지 않았다(4스레드 31.1 대 27.6 GFLOP/s). 그런데 YOLO 안의 3×3 stride-2 Conv는 FP16에서 48~54 GFLOP/s가 나왔다. 그래프의 FP16 천장 55.2는 2배로 잡은 **추정**이다.
+- 그림: [onnxruntime](img/roofline-ort-e850-20261220.png), [ncnn FP16](img/roofline-ncnn-e850-20261220.png), [PC](img/roofline-ort-pc-20261220.png). 마우스를 올려 노드를 보는 HTML은 `roofline.py`가 만든다.
+
+**그 밖의 관찰.**
+- 보드에 시계를 유지할 배터리가 없는지, 부팅마다 시계가 2026-04-27로 돌아간다. 그러면 `apt`가 `Release file ... not valid yet`으로 멈춘다. `date -u -s`로 맞추면 된다. timesyncd는 켜지 않았다.
+- CPU는 Cortex-A55(`0xd05`), 최대 2.002 GHz, governor `schedutil`이다. 기능에 `fphp asimdhp`가 있고 `asimddp`는 없다. 부하 중 클럭이 1586~1846 MHz로 내려가 있는 때가 있었다. 측정 사이의 속도 차(약 100 ms → 120~140 ms)와 관계있는지는 확인하지 않았다.
+- `memtester 256M 1`은 모든 항목을 통과했다. eMMC boot0 문자열(읽기만)에 DRAM training 흔적(`DMCINIT`, `vref prbs rd/wr`, `dram_init STATUS`)은 있었다. `memtest`, `mbist`, `march`는 없었다.

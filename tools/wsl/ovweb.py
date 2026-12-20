@@ -13,9 +13,12 @@ board is reachable from the internet.
 import argparse
 import fcntl
 import http.server
+import json
 import mmap
+import os
 import socketserver
 import struct
+import threading
 import time
 import zlib
 
@@ -26,19 +29,93 @@ X0, Y0, W, H = 320, 60, 1280, 960        # where ov5647-cap.py --live draws (4x 
 
 PAGE = b"""<!doctype html><html><head><meta charset="utf-8"><title>E850-96 OV5647</title>
 <style>body{background:#111;color:#ddd;font-family:sans-serif;text-align:center}
-img{width:min(96vw,1280px);image-rendering:pixelated;border:1px solid #333}</style></head>
+img{width:min(90vw,640px);border:1px solid #333}
+#cpu{width:min(90vw,640px);margin:8px auto;text-align:left;font:13px monospace}
+.r{display:flex;align-items:center;margin:2px 0}.l{width:44px}.f{width:90px;text-align:right;color:#999}
+.b{flex:1;height:14px;background:#2a2a2a;position:relative}.u{height:100%;background:#4caf50;position:absolute}
+.k{height:100%;background:#e53935;position:absolute}
+table{border-collapse:collapse;width:100%;margin-top:6px}td,th{padding:1px 6px;text-align:right}
+td:last-child,th:last-child{text-align:left}</style></head>
 <body><h3>E850-96 OV5647 live</h3><img id="v"><p id="s">-</p>
+<div id="cpu"></div>
 <script>
 const v=document.getElementById('v'), s=document.getElementById('s'); let n=0, t0=performance.now();
 async function loop(){
   try{ const r=await fetch('/frame.png?'+Date.now()); const b=await r.blob();
        const u=URL.createObjectURL(b); v.onload=()=>URL.revokeObjectURL(u); v.src=u; n++; }
   catch(e){ s.textContent='error: '+e; await new Promise(r=>setTimeout(r,1000)); }
-  const dt=(performance.now()-t0)/1000; if(dt>2){ s.textContent=(n/dt).toFixed(1)+' fps'; n=0; t0=performance.now(); }
+  const dt=(performance.now()-t0)/1000; if(dt>2){ s.textContent=(n/dt).toFixed(1)+' fps (browser)'; n=0; t0=performance.now(); }
   loop();
 }
 loop();
+async function cpu(){
+  try{ const c=await (await fetch('/cpu')).json(); let h='';
+    c.cores.forEach((x,i)=>{ h+=`<div class="r"><span class="l">cpu${i}</span><div class="b">`+
+      `<div class="u" style="width:${x.user}%"></div><div class="k" style="left:${x.user}%;width:${x.sys}%"></div></div>`+
+      `<span class="f">${(x.user+x.sys).toFixed(0)}% ${x.mhz}MHz</span></div>`; });
+    h+='<div style="color:#999">green: user, red: kernel (incl. irq). Busiest threads, last 1 s:</div>'+
+       '<table><tr><th>core</th><th>CPU%</th><th>pid</th><th>tid</th><th>name</th></tr>';
+    c.threads.forEach(t=>{ h+=`<tr><td>${t.core}</td><td>${t.pct}</td><td>${t.pid}</td><td>${t.tid}</td><td>${t.name}</td></tr>`; });
+    document.getElementById('cpu').innerHTML=h+'</table>'; }
+  catch(e){}
+  setTimeout(cpu,1000);
+}
+cpu();
 </script></body></html>"""
+
+
+class CpuStat(threading.Thread):
+    """Every second: per-core busy % from /proc/stat, core clocks, and the busiest threads with the
+    core each last ran on (/proc/PID/task/TID/stat field 39), for the page's CPU panel."""
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.hz = os.sysconf('SC_CLK_TCK')
+        self.data = b'{"cores":[],"threads":[]}'
+
+    def cores(self):
+        return [list(map(int, l.split()[1:8])) for l in open('/proc/stat') if l[:3] == 'cpu' and l[3].isdigit()]
+
+    def tasks(self):
+        out = {}
+        for pid in os.listdir('/proc'):
+            if not pid.isdigit():
+                continue
+            try:
+                cmd = open('/proc/%s/cmdline' % pid, 'rb').read().split(b'\0')
+                name = next((os.path.basename(c.decode()) for c in cmd[1:] if c.endswith(b'.py')),
+                            open('/proc/%s/comm' % pid).read().strip())
+                for tid in os.listdir('/proc/%s/task' % pid):
+                    f = open('/proc/%s/task/%s/stat' % (pid, tid)).read()
+                    f = f[f.rindex(')') + 2:].split()
+                    out[tid] = (pid, name, int(f[11]) + int(f[12]), int(f[36]))
+            except (OSError, StopIteration, ValueError, IndexError):
+                pass
+        return out
+
+    def run(self):
+        c0, t0, w0 = self.cores(), self.tasks(), time.time()
+        while True:
+            time.sleep(1)
+            c1, t1, w1 = self.cores(), self.tasks(), time.time()
+            cores = []
+            for i, (a, b) in enumerate(zip(c0, c1)):
+                d = [y - x for x, y in zip(a, b)]          # user nice system idle iowait irq softirq
+                tot = max(sum(d), 1)
+                try:
+                    mhz = int(open('/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq' % i).read()) // 1000
+                except OSError:
+                    mhz = 0
+                cores.append(dict(user=round(100 * (d[0] + d[1]) / tot, 1),
+                                  sys=round(100 * (d[2] + d[5] + d[6]) / tot, 1), mhz=mhz))
+            th = []
+            for tid, (pid, name, j, core) in t1.items():
+                if tid in t0:
+                    pct = 100 * (j - t0[tid][2]) / self.hz / (w1 - w0)
+                    if pct >= 1:
+                        th.append(dict(tid=int(tid), pid=int(pid), name=name, core=core, pct=round(pct)))
+            th.sort(key=lambda x: -x['pct'])
+            self.data = json.dumps(dict(cores=cores, threads=th[:12])).encode()
+            c0, t0, w0 = c1, t1, w1
 
 
 class Fb:
@@ -84,6 +161,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path == '/':
             self.send(PAGE, 'text/html; charset=utf-8')
+        elif self.path == '/cpu':
+            self.send(cpustat.data, 'application/json')
         elif self.path.startswith('/frame.png'):
             self.send(png(fb.frame()), 'image/png')
         else:
@@ -113,4 +192,6 @@ if __name__ == '__main__':
             n = len(png(fb.frame()))
         print('%.1f ms/frame, %d bytes' % ((time.time() - t) * 100, n))
     else:
+        cpustat = CpuStat()
+        cpustat.start()
         Server(('', a.port), Handler).serve_forever()

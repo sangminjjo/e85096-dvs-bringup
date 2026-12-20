@@ -97,6 +97,12 @@ ap.add_argument('--box-window', type=int, default=5000, help='--boxes: us of eve
 ap.add_argument('--ctl', type=int, default=0, help='--live --raw8: serve the display settings page on this port')
 ap.add_argument('--act', help='--live --raw8: append person action changes to this file (JSON lines)')
 ap.add_argument('--act-model', help='--act: the ONNX model (tools/host/act/export.py)')
+ap.add_argument('--flip', action='store_true', help='--live (OV5647): rotate the picture 180 degrees '
+                '(sensor mounted upside down)')
+ap.add_argument('--share', help='--live (OV5647): copy every frame (320x240 XRGB8888) into this file, '
+                'for tools/ai/ovdetect.py')
+ap.add_argument('--overlay', help='--live (OV5647): draw the boxes in this JSON file '
+                '(tools/ai/ovdetect.py --out) on each frame')
 ap.add_argument('--stuck', type=int, default=10,
                 help='--live --raw8: this many short buffers in one 2 s stats window restarts the stream (0: off)')
 a = ap.parse_args()
@@ -227,6 +233,60 @@ for i in range(len(ldr.bufs)):
 fcntl.ioctl(ldr.fd, VIDIOC_S_CTRL, struct.pack('Ii', CID_IS_S_STREAM, 1))
 log('queued, sensor stream on')
 
+class Overlay:
+    """Boxes and labels from tools/ai/ovdetect.py (JSON, 320x240 coordinates) drawn over the live frame."""
+
+    def __init__(self, scr, scale):
+        from PIL import ImageFont
+        self.scr, self.s = scr, scale                # the frame's screen area, uint32 (ih, iw)
+        self.font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 24)
+        self.mtime, self.data, self.cache = 0, None, {}
+
+    def colour(self, name):
+        h = sum(map(ord, name)) * 2654435761 & 0xffffff
+        return 0xff000000 | (h | 0x404040)          # bright enough to see, alpha folded in like the LUTs
+
+    def text(self, x, y, msg, col):
+        import numpy as np
+        if msg not in self.cache:
+            from PIL import Image, ImageDraw
+            if len(self.cache) > 300:
+                self.cache.clear()
+            l, t, r, b = self.font.getbbox(msg)
+            im = Image.new('L', (r + 8, b + 6))
+            ImageDraw.Draw(im).text((4, 2), msg, 255, self.font)
+            self.cache[msg] = np.asarray(im) > 128
+        m = self.cache[msg]
+        h, w = m.shape
+        ih, iw = self.scr.shape
+        y = min(max(y, 0), ih - h)
+        x = min(max(x, 0), iw - w)
+        area = self.scr[y:y + h, x:x + w]
+        area[:] = 0xff000000                         # black plate
+        area[m] = col
+
+    def draw(self):
+        try:
+            st = os.stat(a.overlay).st_mtime
+            if st != self.mtime:
+                self.mtime, self.data = st, json.load(open(a.overlay))
+        except (OSError, ValueError):
+            return
+        d = self.data
+        if not d or time.time() - d['t'] > 1.0:      # detector stopped: no stale boxes
+            return
+        s, t = self.s, 4
+        for o in d['dets']:
+            x0, y0, x1, y1 = [int(v * s) for v in o['box']]
+            col = self.colour(o['name'])
+            self.scr[y0:y0 + t, x0:x1] = col
+            self.scr[max(y1 - t, 0):y1, x0:x1] = col
+            self.scr[y0:y1, x0:x0 + t] = col
+            self.scr[y0:y1, max(x1 - t, 0):x1] = col
+            self.text(x0, y0 - 32, '%s %d%%' % (o['name'], o['score'] * 100), col)
+        self.text(8, 8, 'YOLO11n  %.1f fps  %d ms' % (d['fps'], d['ms']), 0xffffffff)
+
+
 class Live:
     """Half-resolution demosaic (one RGB pixel per BGGR cell) through per-channel LUTs that hold
     black level, grey-world white balance, auto gain and gamma; drawn centred on /dev/fb0."""
@@ -252,6 +312,13 @@ class Live:
         self.luts = None
         self.n = 0
         self.t = time.time()
+        self.share = None
+        if a.share:                                  # 320x240 XRGB8888 for tools/ai/ovdetect.py
+            sfd = os.open(a.share, os.O_RDWR | os.O_CREAT, 0o644)
+            os.ftruncate(sfd, (w // 2) * (h // 2) * 4)
+            self.share = np.frombuffer(mmap.mmap(sfd, (w // 2) * (h // 2) * 4), '<u4').reshape(h // 2, w // 2)
+        if a.overlay:
+            self.ov = Overlay(fb[y0:y0 + ih, x0 * 4:(x0 + iw) * 4].view('<u4'), self.scale)
 
     def update_luts(self, r, g, b):
         np = self.np
@@ -272,7 +339,14 @@ class Live:
         if self.luts is None or self.n % 30 == 0:  # white balance + gain every 30 frames
             self.update_luts(r, g, b)
         lb, lg, lr = self.luts
-        self.win[:] = (lb[b] | lg[g] | lr[r])[:, None, :, None]   # 10 ms at 4x vs 21 ms for repeat()
+        px = lb[b] | lg[g] | lr[r]
+        if a.flip:
+            px = px[::-1, ::-1]
+        self.win[:] = px[:, None, :, None]            # 10 ms at 4x vs 21 ms for repeat()
+        if self.share is not None:
+            self.share[:] = px
+        if a.overlay:
+            self.ov.draw()
         self.n += 1
         if self.n % 30 == 0:
             now = time.time()
