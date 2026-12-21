@@ -31,6 +31,7 @@ ap.add_argument('param')
 ap.add_argument('--shape', default='3,320,320', help='input c,h,w (or one number for a 1-D input)')
 ap.add_argument('--threads', type=int, default=4)
 ap.add_argument('--fp32', action='store_true')
+ap.add_argument('--no-winograd', action='store_true', help='direct/sgemm 3x3 convs only')
 ap.add_argument('--n', type=int, default=20)
 ap.add_argument('--csv')
 a = ap.parse_args()
@@ -50,6 +51,8 @@ for line in open(a.param).read().split('\n')[2:]:
 net = ncnn.Net()
 net.opt.num_threads = a.threads
 net.opt.lightmode = False
+if a.no_winograd:
+    net.opt.use_winograd_convolution = False
 for k in ('use_fp16_packed', 'use_fp16_storage', 'use_fp16_arithmetic'):
     setattr(net.opt, k, fp16)
 net.load_param(a.param)

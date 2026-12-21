@@ -103,9 +103,17 @@ ap.add_argument('--share', help='--live (OV5647): copy every frame (320x240 XRGB
                 'for tools/ai/ovdetect.py')
 ap.add_argument('--overlay', help='--live (OV5647): draw the boxes in this JSON file '
                 '(tools/ai/ovdetect.py --out) on each frame')
+ap.add_argument('--no-fb', action='store_true', help='--live (OV5647): do not draw on HDMI (/dev/fb0), only --share '
+                '(saves the 4x write, 4.9 MB a frame into uncached memory; the browser view is ovweb.py --shm)')
 ap.add_argument('--stuck', type=int, default=10,
                 help='--live --raw8: this many short buffers in one 2 s stats window restarts the stream (0: off)')
 a = ap.parse_args()
+if a.no_fb and not a.share:
+    ap.error('--no-fb needs --share (otherwise the frames go nowhere)')
+if a.no_fb and a.overlay:
+    print('--no-fb: --overlay ignored (no HDMI picture to draw on; ovweb.py --shm draws the boxes in the browser)',
+          file=sys.stderr)
+    a.overlay = None
 PIX_FMT, PIX_BITS = (PIX_FMT_SBGGR8, 8) if a.raw8 else (PIX_FMT_SBGGR10, 10)
 
 # The boot command line has loglevel=8 ignore_loglevel: the driver's per-frame messages then go
@@ -295,6 +303,17 @@ class Live:
         import numpy as np
         self.np = np
         self.w, self.h = w, h
+        self.win = None
+        self.luts = None
+        self.n = 0
+        self.t = time.time()
+        self.share = None
+        if a.share:                                  # 320x240 XRGB8888 for tools/ai/ovdetect.py, ovweb.py --shm
+            sfd = os.open(a.share, os.O_RDWR | os.O_CREAT, 0o644)
+            os.ftruncate(sfd, (w // 2) * (h // 2) * 4)
+            self.share = np.frombuffer(mmap.mmap(sfd, (w // 2) * (h // 2) * 4), '<u4').reshape(h // 2, w // 2)
+        if a.no_fb:
+            return
         fd = os.open('/dev/fb0', os.O_RDWR)
         var = bytearray(160)
         fcntl.ioctl(fd, 0x4600, var)                 # FBIOGET_VSCREENINFO
@@ -309,14 +328,6 @@ class Live:
         # one XRGB8888 word per screen pixel; viewed as (row, s, col, s) so a broadcast write scales
         self.win = fb[y0:y0 + ih, x0 * 4:(x0 + iw) * 4].view('<u4').reshape(ih // self.scale, self.scale,
                                                                           iw // self.scale, self.scale)
-        self.luts = None
-        self.n = 0
-        self.t = time.time()
-        self.share = None
-        if a.share:                                  # 320x240 XRGB8888 for tools/ai/ovdetect.py
-            sfd = os.open(a.share, os.O_RDWR | os.O_CREAT, 0o644)
-            os.ftruncate(sfd, (w // 2) * (h // 2) * 4)
-            self.share = np.frombuffer(mmap.mmap(sfd, (w // 2) * (h // 2) * 4), '<u4').reshape(h // 2, w // 2)
         if a.overlay:
             self.ov = Overlay(fb[y0:y0 + ih, x0 * 4:(x0 + iw) * 4].view('<u4'), self.scale)
 
@@ -342,9 +353,10 @@ class Live:
         px = lb[b] | lg[g] | lr[r]
         if a.flip:
             px = px[::-1, ::-1]
-        self.win[:] = px[:, None, :, None]            # 10 ms at 4x vs 21 ms for repeat()
-        if self.share is not None:
+        if self.share is not None:                    # first: the detector and the web get the frame ~10 ms sooner
             self.share[:] = px
+        if self.win is not None:
+            self.win[:] = px[:, None, :, None]        # 10 ms at 4x vs 21 ms for repeat()
         if a.overlay:
             self.ov.draw()
         self.n += 1

@@ -79,5 +79,9 @@ gzip -k -9 boot.img && cp boot.img.gz mmcblk0p15.img.gz
   python acmw.py COM5 "systemd-run --unit=ovlive /usr/local/bin/ov5647-cap.py --live -n 0 -b 8"
   ```
 - HDMI 모니터에 실시간 영상이 나온다(50~56 fps). 끄려면 `systemctl stop ovlive`를 한다.
+- 브라우저로 보기: 보드에서 `python3 /var/tmp/ovweb.py --port 8080 --allow <PC 주소>`를 실행하고, `http://<보드>:8080/`을 연다.
+  - 기본은 HDMI 화면 메모리를 찍어 640×480 PNG로 보낸다. YOLO 박스도 보인다.
+  - `--shm /dev/shm/ovframe`을 주면 `ov5647-cap.py --live --share /dev/shm/ovframe`이 쓰는 320×240 카메라 프레임을 바로 보낸다. 픽셀 수가 1/4이고 HDMI를 거치지 않는다. YOLO 박스는 없다.
+  - 응답마다 `Server-Timing`(grab: 프레임 복사, png: 압축, ms)을 붙인다. 브라우저 F12 → Network → Timing에서 보인다. `--bench`는 같은 값을 10장 평균으로 출력한다.
 - 화면을 PC로 가져오려면 `fbgrab.py`를 보드의 `/var/tmp`에 둔다. 그다음 `python3 /var/tmp/fbgrab.py; gzip -c /tmp/hdmi.ppm | base64 -w 76`의 출력을 받아 PC에서 `base64 -d | gunzip`으로 푼다. 한 줄로 길게 보내면 잘리므로 76자 줄로 나눈다.
 - 되돌리기: LK fastboot에서 `fbmini.py flash boot android10-backup\boot.img`를 한다(userdata는 이미 지워졌다).
