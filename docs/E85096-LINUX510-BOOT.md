@@ -3427,3 +3427,17 @@ python3 tools/linux510/resparse.py ~/e850-build/rootfs-out/rootfs.simg ~/e850-bu
   - `/var/tmp/ovweb.py`를 교체했다.
   - 구성 전환 스크립트 `/var/tmp/ab.sh A|B`를 추가했다.
   - 지금은 B로 동작 중이다(HDMI 모니터의 카메라 영상은 갱신되지 않는다).
+
+**B 구성에서 YOLO 모델만 바꾸기(같은 날).** 웹이 화면 메모리를 읽지 않게 된 뒤에도 FP32 모델이면 YOLO가 얼마나 느린지 보려고 쟀다. 구성 B(`--no-fb`, 웹 `--shm`)는 그대로 두고 `ovdetect.py`만 바꿨다. 모두 4스레드다(보드 `/var/tmp/ysw.sh ort|f32|f16`). 모델을 바꾸고 25초 기다린 뒤 Windows `webfps.py`로 15초 쟀고, 같은 시간의 `ovdetect`·`ovlive` 로그를 봤다. 순서는 ort → f32 → f16 → f16 → f32 → ort로 두 번 쟀다.
+
+| YOLO 모델 | YOLO(박스 갱신) | 한 장 추론 | 웹(PC 수신) | 카메라 |
+|---|---|---|---|---|
+| onnxruntime FP32 | 5.8~5.9 fps | 155~167 ms | 13.4~13.9 fps | 61~63 fps |
+| ncnn FP32 | 8.4~8.7 fps | 104~117 ms | 11.1~11.8 fps | 62~63 fps |
+| ncnn FP16 | 15.2~15.8 fps | 51~58 ms | 12.5~13.6 fps | 61~64 fps |
+
+- 웹 그림과 카메라는 모델과 거의 상관이 없었다. 웹은 YOLO를 기다리지 않고 공유 메모리의 최신 프레임을 보낸다. 박스는 그때 있는 최신 `ovdet.json`(1초 이내)을 붙인다. 그래서 브라우저 그림은 12~14 fps로 바뀐다. 박스는 YOLO 속도로만 바뀐다(onnxruntime이면 초당 약 6번).
+- ncnn FP32일 때 웹이 조금 느렸다(보드 grab+PNG 58~59 ms, 다른 두 경우 44~49 ms). CPU를 나눠 쓴 영향으로 보지만 확인하지 않았다.
+- FP16은 오전 측정(17.3~18.3 fps, 추론 45~50 ms)보다 느렸다. 화면 내용(검출 수)이나 클럭 차이로 보이지만 확인하지 않았다.
+- onnxruntime 4스레드는 11.51절의 6스레드(141 ms, 약 7 fps)보다 느렸다.
+- 측정 뒤 `ovdetect`를 ncnn FP16 4스레드로 되돌렸다.
